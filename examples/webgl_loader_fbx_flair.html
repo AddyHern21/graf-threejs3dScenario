@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<title>three.js webgl - FBX loader</title>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, minimum-scale=1.0, maximum-scale=1.0">
+		<link type="text/css" rel="stylesheet" href="main.css">
+	</head>
+
+	<body>
+		<div id="info">
+			<a href="https://threejs.org" target="_blank" rel="noopener">three.js</a> - FBXLoader<br />
+			Character and animation from <a href="https://www.mixamo.com/" target="_blank" rel="noopener">Mixamo</a>
+		</div>
+
+		<script type="importmap">
+			{
+				"imports": {
+					"three": "../build/three.module.js",
+					"three/addons/": "./jsm/"
+				}
+			}
+		</script>
+
+		<script type="module">
+
+			import * as THREE from 'three';
+
+			import Stats from 'three/addons/libs/stats.module.js';
+
+			import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+			import { FBXLoader } from 'three/addons/loaders/FBXLoader.js';
+			import { GUI } from 'three/addons/libs/lil-gui.module.min.js';
+
+			// ---------------------------------------------------------------------
+			import { RGBELoader } from 'three/addons/loaders/RGBELoader.js';
+			import { Audio, AudioListener, AudioLoader } from 'three';
+			// ---------------------------------------------------------------------
+
+			const manager = new THREE.LoadingManager();
+
+			let camera, scene, renderer, stats, object, loader, guiMorphsFolder;
+			let mixer;
+
+			const clock = new THREE.Clock();
+
+			const params = {
+				asset: 'Scissor Kick'
+			};
+
+			const assets = [
+				'Flair',
+				'morph_test'
+			];
+			
+			const texturePath = 'azul.jpg';
+
+			 // Cargador de texturas
+            const textureLoader = new THREE.TextureLoader( manager );
+
+            // Variable global para reutilizar la textura
+            let externalTexture = null;
+
+
+			init();
+
+			function init() {
+
+				const container = document.createElement( 'div' );
+				document.body.appendChild( container );
+
+				camera = new THREE.PerspectiveCamera( 45, window.innerWidth / window.innerHeight, 1, 2000 );
+				camera.position.set( 100, 200, 300 );
+
+				scene = new THREE.Scene();
+				scene.background = new THREE.Color( 0xa0a0a0 );
+				// scene.fog = new THREE.Fog( 0xa0a0a0, 200, 1000 ); // fog es la nuebla
+
+
+				// Luz ambiental base para que no se vea negro total en las sombras
+                const hemiLight = new THREE.HemisphereLight( 0xffffff, 0x444444, 2 );
+                hemiLight.position.set( 0, 200, 0 );
+                scene.add( hemiLight );
+
+                // =========================================================
+                // LUZ DIRECCIONAL ÚNICA (Optimizada para sombras amplias)
+                // =========================================================
+                const dirLight = new THREE.DirectionalLight( 0xffffff, 2 ); // Intensidad equilibrada
+                dirLight.position.set( 0, 150, 0 ); // Posición luz 
+                dirLight.castShadow = true;
+                
+                // AMPLIAMOS EL ÁREA DE LA SOMBRA (Evita que se corte)
+                dirLight.shadow.camera.top = 300;
+                dirLight.shadow.camera.bottom = - 300;
+                dirLight.shadow.camera.left = - 300;
+                dirLight.shadow.camera.right = 300;
+                
+                // ALTA RESOLUCIÓN DE SOMBRA
+                dirLight.shadow.mapSize.width = 2048;
+                dirLight.shadow.mapSize.height = 2048;
+                
+                scene.add( dirLight );
+
+
+				// ground
+				
+				// =========================================================
+				// CONFIGURACIÓN DEL SUELO CON TEXTURA
+				// =========================================================
+
+				// 1. Cargamos la textura del piso
+				const floorTexture = textureLoader.load('pasto2.jpg'); // Cambia por tu archivo
+				floorTexture.colorSpace = THREE.SRGBColorSpace;
+				floorTexture.wrapS = floorTexture.wrapT = THREE.RepeatWrapping;
+				// 3. Ajustamos cuántas veces se repite (ejemplo: 10 veces a lo ancho y largo)
+				// Como tu plano mide 2000x2000, un valor entre 10 y 20 suele verse bien.
+				floorTexture.repeat.set(10,10); 
+
+				// 4. Creamos el material usando la textura
+				const floorMaterial = new THREE.MeshStandardMaterial({ 
+					map: floorTexture, 
+					//  QUITAR EL BRILLO: El pasto no es metal ni espejo.
+					roughness: 1.0,      // 1.0 es el máximo de "aspereza". No reflejará la luz como plástico.
+					metalness: 0.0,      // 0.0 asegura que no parezca metal.
+					envMapIntensity: 2, // <-- Reduce el impacto del HDR en el suelo (0 es nada)
+					// 2. CORREGIR EL COLOR: Si el HDR es muy amarillo, "teñimos" el material 
+					// con un tono más frío o neutro para compensar.
+					color: 0x777777, // Esto oscurece la textura base y ayuda a ocultar cortes				
+					});
+				
+				const mesh = new THREE.Mesh( new THREE.PlaneGeometry( 2000, 2000 ), floorMaterial );				mesh.rotation.x = - Math.PI / 2;
+				mesh.rotation.x = - Math.PI / 2;
+				mesh.receiveShadow = true;
+				scene.add( mesh );
+
+				/*
+				const grid = new THREE.GridHelper( 2000, 20, 0x000000, 0x000000 );
+				grid.material.opacity = 0.2;
+				grid.material.transparent = true;
+				scene.add( grid );
+				*/
+
+				// Cargar la textura externa una sola vez
+                externalTexture = textureLoader.load( texturePath );
+                externalTexture.colorSpace = THREE.SRGBColorSpace;
+                externalTexture.wrapS = THREE.RepeatWrapping;
+                externalTexture.wrapT = THREE.RepeatWrapping;
+                externalTexture.repeat.set( 1, 1 );
+
+			
+				loader = new FBXLoader( manager );
+				loadAsset( params.asset );
+
+				renderer = new THREE.WebGLRenderer( { antialias: true } );
+				renderer.setPixelRatio( window.devicePixelRatio );
+				renderer.setSize( window.innerWidth, window.innerHeight );
+				renderer.setAnimationLoop( animate );
+				renderer.shadowMap.enabled = true;
+				renderer.toneMapping = THREE.ACESFilmicToneMapping;
+				renderer.toneMappingExposure = 0.4; // Baja este número si todo se ve muy "quemado"
+				container.appendChild( renderer.domElement );
+
+				const controls = new OrbitControls( camera, renderer.domElement );
+				controls.target.set( 0, 100, 0 );
+				controls.update();
+
+				window.addEventListener( 'resize', onWindowResize );
+
+				// stats
+				stats = new Stats();
+				container.appendChild( stats.dom );
+
+				const gui = new GUI();
+				gui.add( params, 'asset', assets ).onChange( function ( value ) {
+
+					loadAsset( value );
+
+				} );
+
+				guiMorphsFolder = gui.addFolder( 'Morphs' ).hide();
+
+				
+				// --------------------------------------------------------------
+				// escenario
+				const rgbeLoader = new RGBELoader();
+				rgbeLoader.load('orlando_stadium_4k.hdr', function (texture) {
+					texture.mapping = THREE.EquirectangularReflectionMapping;
+					scene.background = texture;
+					scene.environment = texture;
+				});
+
+				const listener = new AudioListener();
+				camera.add(listener);
+
+				const sound = new Audio(listener);
+				const audioLoader = new AudioLoader();
+				audioLoader.load('narracion.mp3', function (buffer) {
+					console.log("Audio cargado exitosamente");
+					sound.setBuffer(buffer);
+					sound.setLoop(true);
+					sound.setVolume(0.5);
+					sound.play();
+				});
+
+				window.addEventListener('click', () => {
+					if (listener.context.state === 'suspended') {
+						listener.context.resume().then(() => {
+							console.log('Contexto de audio reanudado');
+							if (!sound.isPlaying) sound.play();
+						});
+					}
+				}, { once: true }); // El 'once: true' hace que solo se ejecute el primer clic
+				// --------------------------------------------------------------
+
+			}
+
+			function loadAsset( asset ) {
+
+				loader.load( 'models/fbx/' + asset + '.fbx', function ( group ) {
+
+					if ( object ) {
+
+                        object.traverse( function ( child ) {
+
+                            if ( child.isSkinnedMesh ) {
+
+                                child.skeleton.dispose();
+
+                            }
+
+                            if ( child.material ) {
+
+                                const materials = Array.isArray( child.material ) ? child.material : [ child.material ];
+                                materials.forEach( material => {
+
+                                    if ( material.map ) material.map.dispose();
+                                    material.dispose();
+            
+                                } );
+            
+                            }
+            
+                            if ( child.geometry ) child.geometry.dispose();
+
+                        } );
+
+                        scene.remove( object );
+
+                    }
+
+					//
+
+					object = group;
+
+					if ( object.animations && object.animations.length ) {
+
+						mixer = new THREE.AnimationMixer( object );
+
+						const action = mixer.clipAction( object.animations[ 0 ] );
+						action.play();
+
+					} else {
+
+						mixer = null;
+
+					}
+
+					guiMorphsFolder.children.forEach( ( child ) => child.destroy() );
+					guiMorphsFolder.hide();
+
+					object.traverse( function ( child ) {
+
+						if ( child.isMesh ) {
+
+							child.castShadow = true;
+                            child.receiveShadow = true;
+
+                            // =====================================================
+                            // APLICACIÓN DE TEXTURA EXTERNA AL MODELO FBX
+                            // =====================================================
+                            const originalMaterial = child.material;
+
+                            child.material = new THREE.MeshStandardMaterial( {
+                                map: externalTexture,
+                                color: 0xffffff,
+                                metalness: 0.2,     // Reflejo extra
+    							roughness: 0.15     // brillo intenso con la luz. (aspereza)
+                            } );                            
+
+                            if ( originalMaterial ) {
+                                child.material.side = originalMaterial.side ?? THREE.FrontSide;
+                            }
+
+
+                            if ( child.morphTargetDictionary ) {
+
+                                guiMorphsFolder.show();
+                                const meshFolder = guiMorphsFolder.addFolder( child.name || child.uuid );
+
+                                Object.keys( child.morphTargetDictionary ).forEach( ( key ) => {
+            
+                                    meshFolder.add( child.morphTargetInfluences, child.morphTargetDictionary[ key ], 0, 1, 0.01 );
+            
+                                } );
+            
+                            }
+
+						}
+
+					} );
+
+					scene.add( object );
+
+				} );
+
+			}
+
+			function onWindowResize() {
+
+				camera.aspect = window.innerWidth / window.innerHeight;
+				camera.updateProjectionMatrix();
+
+				renderer.setSize( window.innerWidth, window.innerHeight );
+
+			}
+
+			//
+
+			function animate() {
+
+				const delta = clock.getDelta();
+
+				if ( mixer ) mixer.update( delta );
+
+				renderer.render( scene, camera );
+
+				stats.update();
+
+			}
+
+		</script>
+
+
+	</body>
+</html>
